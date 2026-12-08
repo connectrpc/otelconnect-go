@@ -214,7 +214,6 @@ func (i *interceptor) serveClient(ctx context.Context, spec connect.Spec, next c
 		ctx, callInfo = connect.NewClientContext(ctx)
 	}
 	call.callInfo = callInfo
-	// Span is closed on context cancelation or when the stream is closed.
 	ctx, call.span = i.config.tracer.Start( //nolint:spancheck // ended by call.end
 		ctx,
 		name,
@@ -240,8 +239,6 @@ func (i *interceptor) serveClient(ctx context.Context, spec connect.Spec, next c
 	return call, nil
 }
 
-// clientCall holds the state of one client call. It wraps the stream and
-// ends the RPC on the first Receive error, Close, or context cancellation.
 type clientCall struct {
 	connect.ClientStream
 	rpcCall
@@ -264,6 +261,8 @@ func (c *clientCall) Receive(msg any) error {
 	err := c.ClientStream.Receive(msg)
 	if err != nil {
 		c.setError(err)
+		c.finish()
+	} else if c.spec.StreamType == connect.StreamTypeClient {
 		c.finish()
 	}
 	return err
