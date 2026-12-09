@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	version             = "0.13.0-dev"
+	version             = "0.12.1"
 	semanticVersion     = "semver:" + version
 	instrumentationName = "connectrpc.com/otelconnect"
 
