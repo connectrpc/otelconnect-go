@@ -32,6 +32,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/connect/v2/connectinprocess"
 	pingv1 "connectrpc.com/otelconnect/internal/gen/observability/ping/v1"
 	"connectrpc.com/otelconnect/internal/gen/observability/ping/v1/pingv1connect"
 	"github.com/google/go-cmp/cmp"
@@ -1221,6 +1222,103 @@ func TestStreamingClientTracingEndsAtEOF(t *testing.T) {
 	// Reading to io.EOF ends the span, without Close or cancellation.
 	require.Len(t, spanRecorder.Ended(), 1)
 	assert.Equal(t, codes.Unset, spanRecorder.Ended()[0].Status().Code)
+}
+
+func TestClientStreamingEndsAtResponse(t *testing.T) {
+	t.Parallel()
+	const headerKey = "X-Sum"
+	okSpec := connect.Spec{
+		StreamType: connect.StreamTypeClient,
+		Procedure:  "/observability.ping.v1.PingService/Sum",
+	}
+	failSpec := connect.Spec{
+		StreamType: connect.StreamTypeClient,
+		Procedure:  "/observability.ping.v1.PingService/SumFail",
+	}
+	sum := func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+		var data []byte
+		for {
+			var req pingv1.PingStreamRequest
+			if err := stream.Receive(&req); errors.Is(err, io.EOF) {
+				break
+			} else if err != nil {
+				return err
+			}
+			data = append(data, req.GetData()...)
+		}
+		if info, ok := connect.CallInfoForServerContext(ctx); ok {
+			info.ResponseHeader().Set(headerKey, string(data))
+		}
+		if err := stream.Send(&pingv1.PingStreamResponse{Data: data}); err != nil {
+			return err
+		}
+		if spec.Procedure == failSpec.Procedure {
+			return connect.NewError(connect.CodeDataLoss, "failed after response")
+		}
+		return nil
+	}
+	server := connect.NewServer()
+	server.Register(
+		connect.Method{Spec: okSpec, Handler: sum},
+		connect.Method{Spec: failSpec, Handler: sum},
+	)
+	mux := http.NewServeMux()
+	connecthttp.Mount(mux, server)
+	httpServer := httptest.NewUnstartedServer(mux)
+	httpServer.EnableHTTP2 = true
+	httpServer.StartTLS()
+	t.Cleanup(httpServer.Close)
+	transports := []struct {
+		name      string
+		transport connect.Transport
+	}{
+		{"inprocess", connectinprocess.New(server)},
+		{"connect", connecthttp.NewTransport(httpServer.Client(), httpServer.URL)},
+		{"grpc", connecthttp.NewTransport(httpServer.Client(), httpServer.URL, connecthttp.WithGRPC())},
+		{"grpcweb", connecthttp.NewTransport(httpServer.Client(), httpServer.URL, connecthttp.WithGRPCWeb())},
+	}
+	for _, transport := range transports {
+		for _, spec := range []connect.Spec{okSpec, failSpec} {
+			fail := spec.Procedure == failSpec.Procedure
+			t.Run(fmt.Sprintf("%s/fail=%t", transport.name, fail), func(t *testing.T) {
+				t.Parallel()
+				spanRecorder := tracetest.NewSpanRecorder()
+				traceProvider := trace.NewTracerProvider(trace.WithSpanProcessor(spanRecorder))
+				clientInterceptor, err := NewClientInterceptor(
+					WithTracerProvider(traceProvider),
+					WithoutMetrics(),
+					WithTraceResponseHeader(headerKey),
+				)
+				require.NoError(t, err)
+				client := connect.NewClient(transport.transport, clientInterceptor)
+				ctx, cancel := context.WithCancel(t.Context())
+				stream, err := client.CallClientStream(ctx, spec)
+				require.NoError(t, err)
+				for _, data := range []string{"a", "b", "c"} {
+					require.NoError(t, stream.Send(&pingv1.PingStreamRequest{Data: []byte(data)}))
+				}
+				require.NoError(t, stream.CloseSend())
+				var res pingv1.PingStreamResponse
+				err = stream.Receive(&res)
+				require.Len(t, spanRecorder.Ended(), 1)
+				cancel()
+				span := spanRecorder.Ended()[0]
+				assert.Contains(t, span.Attributes(),
+					attribute.StringSlice("rpc.response.metadata.x-sum", []string{"abc"}))
+				if fail {
+					assert.Equal(t, connect.CodeDataLoss, connect.CodeOf(err))
+					assert.Equal(t, codes.Error, span.Status().Code)
+					assert.Contains(t, span.Attributes(),
+						semconv.RPCResponseStatusCodeKey.String("DATA_LOSS"))
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, []byte("abc"), res.GetData())
+				assert.Equal(t, codes.Unset, span.Status().Code)
+				assert.Contains(t, span.Attributes(), semconv.RPCResponseStatusCodeKey.String(statusCodeOK))
+			})
+		}
+	}
 }
 
 func TestWithAttributeFilter(t *testing.T) {
