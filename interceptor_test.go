@@ -51,8 +51,8 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	"go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
-	"go.opentelemetry.io/otel/semconv/v1.43.0/rpcconv"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"go.opentelemetry.io/otel/semconv/v1.45.0/rpcconv"
 	traceapi "go.opentelemetry.io/otel/trace"
 )
 
@@ -63,13 +63,14 @@ const (
 	unimplementedString    = "UNIMPLEMENTED"
 	dataLossString         = "DATA_LOSS"
 	canceledString         = "CANCELED"
+	testTrailerValue       = "trailer-value"
 	deadlineExceededString = "DEADLINE_EXCEEDED"
 	traceParentKey         = "Traceparent"
 	rpcClientDuration      = "rpc.client.call.duration"
 	rpcServerDuration      = "rpc.server.call.duration"
 	rpcSystemName          = "rpc.system.name"
 	rpcMethod              = "rpc.method"
-	rpcStatusCode          = "rpc.response.status_code"
+	rpcStatusCode          = "rpc.status_code"
 	errorType              = "error.type"
 	customLabel            = "custom.label"
 )
@@ -116,7 +117,7 @@ func TestStreamingMetrics(t *testing.T) {
 	diff := cmp.Diff(expectedDurationMetrics(serverKey,
 		semconv.RPCSystemNameKey.String(connectProtocol),
 		semconv.RPCMethodKey.String(pingStreamProcedure),
-		semconv.RPCResponseStatusCodeKey.String(statusCodeOK),
+		semconv.RPCStatusCodeKey.String(statusCodeOK),
 	), metrics, cmpOpts()...)
 	assert.Empty(t, diff)
 }
@@ -154,7 +155,7 @@ func TestStreamingMetricsClient(t *testing.T) {
 		semconv.RPCMethodKey.String(pingStreamProcedure),
 		semconv.ServerAddressKey.String(host),
 		semconv.ServerPortKey.Int(port),
-		semconv.RPCResponseStatusCodeKey.String(statusCodeOK),
+		semconv.RPCStatusCodeKey.String(statusCodeOK),
 	), metrics, cmpOpts()...)
 	if diff != "" {
 		t.Error(diff)
@@ -194,7 +195,7 @@ func TestStreamingMetricsClientFail(t *testing.T) {
 		semconv.RPCMethodKey.String(pingStreamProcedure),
 		semconv.ServerAddressKey.String(host),
 		semconv.ServerPortKey.Int(port),
-		semconv.RPCResponseStatusCodeKey.String(dataLossString),
+		semconv.RPCStatusCodeKey.String(dataLossString),
 		semconv.ErrorTypeKey.String(dataLossString),
 	), metrics, cmpOpts()...)
 	if diff != "" {
@@ -234,7 +235,7 @@ func TestStreamingMetricsFail(t *testing.T) {
 	diff := cmp.Diff(expectedDurationMetrics(serverKey,
 		semconv.RPCSystemNameKey.String(connectProtocol),
 		semconv.RPCMethodKey.String(pingStreamProcedure),
-		semconv.RPCResponseStatusCodeKey.String(dataLossString),
+		semconv.RPCStatusCodeKey.String(dataLossString),
 		semconv.ErrorTypeKey.String(dataLossString),
 	), metrics, cmpOpts()...)
 	if diff != "" {
@@ -267,7 +268,7 @@ func TestMetrics(t *testing.T) {
 		semconv.RPCMethodKey.String(pingProcedure),
 		semconv.ServerAddressKey.String(host),
 		semconv.ServerPortKey.Int(port),
-		semconv.RPCResponseStatusCodeKey.String(statusCodeOK),
+		semconv.RPCStatusCodeKey.String(statusCodeOK),
 	), metrics, cmpOpts()...)
 	if diff != "" {
 		t.Error(diff)
@@ -293,6 +294,44 @@ func TestDurationHistogramOptions(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, histogram.DataPoints, 1)
 	assert.Equal(t, []float64{1, 2, 3}, histogram.DataPoints[0].Bounds)
+}
+
+func TestDurationHistogramBuckets(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct {
+		name    string
+		options []Option
+		want    []float64
+	}{
+		{"default", nil, []float64{
+			0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05,
+			0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60,
+		}},
+		{"grpc", []Option{WithRPCSystem(GRPCSystem)}, grpcDurationBuckets},
+		{"grpc-caller-wins", []Option{
+			WithRPCSystem(GRPCSystem),
+			WithDurationHistogramOptions(metric.WithExplicitBucketBoundaries(1, 2, 3)),
+		}, []float64{1, 2, 3}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			metricReader, meterProvider := setupMetrics()
+			options := append([]Option{WithMeterProvider(meterProvider)}, testCase.options...)
+			interceptor, err := NewClientInterceptor(options...)
+			require.NoError(t, err)
+			pingClient, _, _ := startServer(t, nil, []connect.ClientInterceptor{interceptor}, okayPingServer())
+			_, err = pingClient.Ping(context.Background(), requestOfSize(1, 0))
+			require.NoError(t, err)
+			metrics := &metricdata.ResourceMetrics{}
+			require.NoError(t, metricReader.Collect(context.Background(), metrics))
+			require.Len(t, metrics.ScopeMetrics, 1)
+			require.Len(t, metrics.ScopeMetrics[0].Metrics, 1)
+			histogram, ok := metrics.ScopeMetrics[0].Metrics[0].Data.(metricdata.Histogram[float64])
+			require.True(t, ok)
+			require.Len(t, histogram.DataPoints, 1)
+			assert.Equal(t, testCase.want, histogram.DataPoints[0].Bounds)
+		})
+	}
 }
 
 func TestWithoutMetrics(t *testing.T) {
@@ -351,7 +390,7 @@ func TestClientSimple(t *testing.T) {
 				semconv.RPCMethodKey.String(pingProcedure),
 				semconv.ServerAddressKey.String(host),
 				semconv.ServerPortKey.Int(port),
-				semconv.RPCResponseStatusCodeKey.String(statusCodeOK),
+				semconv.RPCStatusCodeKey.String(statusCodeOK),
 			},
 		},
 	}, clientSpanRecorder.Ended())
@@ -376,7 +415,7 @@ func TestHandlerFailCall(t *testing.T) {
 				semconv.RPCMethodKey.String(failProcedure),
 				semconv.ServerAddressKey.String(host),
 				semconv.ServerPortKey.Int(port),
-				semconv.RPCResponseStatusCodeKey.String(unimplementedString),
+				semconv.RPCStatusCodeKey.String(unimplementedString),
 				semconv.ErrorTypeKey.String(unimplementedString),
 			},
 		},
@@ -415,7 +454,7 @@ func TestClientHandlerOpts(t *testing.T) {
 				semconv.RPCMethodKey.String(pingProcedure),
 				semconv.ServerAddressKey.String(host),
 				semconv.ServerPortKey.Int(port),
-				semconv.RPCResponseStatusCodeKey.String(statusCodeOK),
+				semconv.RPCStatusCodeKey.String(statusCodeOK),
 			},
 		},
 	}, clientSpanRecorder.Ended())
@@ -460,10 +499,10 @@ func TestHeaderAttribute(t *testing.T) {
 	clientSpanRecorder := tracetest.NewSpanRecorder()
 	clientTraceProvider := trace.NewTracerProvider(trace.WithSpanProcessor(clientSpanRecorder))
 	pingReq, pingRes, cumsumReq, cumsumRes := "pingReq", "pingRes", "cumsumReq", "cumsumRes"
-	pingReqKey := "rpc.request.metadata.pingreq"
-	pingResKey := "rpc.response.metadata.pingres"
-	cumsumReqKey := "rpc.request.metadata.cumsumreq"
-	cumsumResKey := "rpc.response.metadata.cumsumres"
+	pingReqKey := "rpc.request.header.pingreq"
+	pingResKey := "rpc.response.header.pingres"
+	cumsumReqKey := "rpc.request.header.cumsumreq"
+	cumsumResKey := "rpc.response.header.cumsumres"
 	value := "value"
 	attributeValue := []string{value}
 	attributeValueLong := []string{value, value}
@@ -567,6 +606,94 @@ func TestHeaderAttribute(t *testing.T) {
 	})
 }
 
+func TestResponseTrailerAttribute(t *testing.T) {
+	t.Parallel()
+	const trailerKey = "X-Trailer"
+	setTrailer := func(ctx context.Context) {
+		if info, ok := connect.CallInfoForServerContext(ctx); ok {
+			info.ResponseTrailer().Set(trailerKey, testTrailerValue)
+		}
+	}
+	server := &pluggablePingServer{
+		ping: func(ctx context.Context, req *pingv1.PingRequest) (*pingv1.PingResponse, error) {
+			setTrailer(ctx)
+			return pingOkay(ctx, req)
+		},
+		pingStream: func(ctx context.Context, stream pingv1connect.PingServicePingStreamServerStream) error {
+			setTrailer(ctx)
+			return pingStreamOkay(ctx, stream)
+		},
+	}
+	spanRecorder := tracetest.NewSpanRecorder()
+	traceProvider := trace.NewTracerProvider(trace.WithSpanProcessor(spanRecorder))
+	options := []Option{
+		WithTracerProvider(traceProvider),
+		WithoutMetrics(),
+		WithTraceResponseHeader(trailerKey),
+		WithTraceResponseTrailer(trailerKey),
+	}
+	serverInterceptor, err := NewServerInterceptor(options...)
+	require.NoError(t, err)
+	clientInterceptor, err := NewClientInterceptor(options...)
+	require.NoError(t, err)
+	pingClient, _, _ := startServer(t,
+		[]connect.ServerInterceptor{serverInterceptor},
+		[]connect.ClientInterceptor{clientInterceptor},
+		server,
+	)
+	_, err = pingClient.Ping(context.Background(), requestOfSize(1, 0))
+	require.NoError(t, err)
+	stream, err := pingClient.PingStream(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, stream.Send(&pingv1.PingStreamRequest{}))
+	require.NoError(t, stream.CloseSend())
+	_, err = stream.Receive()
+	require.NoError(t, err)
+	_, err = stream.Receive()
+	require.ErrorIs(t, err, io.EOF)
+
+	spans := spanRecorder.Ended()
+	require.Len(t, spans, 4)
+	for _, span := range spans {
+		attributes := span.Attributes()
+		assert.Contains(t, attributes, attribute.StringSlice("rpc.response.trailer.x-trailer", []string{testTrailerValue}), span.Name())
+		for _, attr := range attributes {
+			assert.NotEqual(t, "rpc.response.header.x-trailer", string(attr.Key), span.Name())
+		}
+	}
+}
+
+func TestResponseTrailerAttributeError(t *testing.T) {
+	t.Parallel()
+	server := &pluggablePingServer{
+		ping: func(ctx context.Context, _ *pingv1.PingRequest) (*pingv1.PingResponse, error) {
+			if info, ok := connect.CallInfoForServerContext(ctx); ok {
+				info.ResponseTrailer().Set("X-Trailer", testTrailerValue)
+			}
+			return nil, connect.NewError(connect.CodeUnavailable, "unavailable")
+		},
+	}
+	spanRecorder := tracetest.NewSpanRecorder()
+	traceProvider := trace.NewTracerProvider(trace.WithSpanProcessor(spanRecorder))
+	options := []Option{WithTracerProvider(traceProvider), WithoutMetrics(), WithTraceResponseTrailer("X-Trailer")}
+	serverInterceptor, err := NewServerInterceptor(options...)
+	require.NoError(t, err)
+	clientInterceptor, err := NewClientInterceptor(options...)
+	require.NoError(t, err)
+	pingClient, _, _ := startServer(t,
+		[]connect.ServerInterceptor{serverInterceptor},
+		[]connect.ClientInterceptor{clientInterceptor},
+		server,
+	)
+	_, err = pingClient.Ping(context.Background(), requestOfSize(1, 0))
+	require.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
+	spans := spanRecorder.Ended()
+	require.Len(t, spans, 2)
+	for _, span := range spans {
+		assert.Contains(t, span.Attributes(), attribute.StringSlice("rpc.response.trailer.x-trailer", []string{testTrailerValue}), span.Name())
+	}
+}
+
 func TestInterceptors(t *testing.T) {
 	t.Parallel()
 	const largeMessageSize = 1000
@@ -593,8 +720,8 @@ func TestInterceptors(t *testing.T) {
 			attrs: []attribute.KeyValue{
 				semconv.RPCSystemNameKey.String(connectProtocol),
 				semconv.RPCMethodKey.String(pingProcedure),
-				semconv.RPCResponseStatusCodeKey.String(statusCodeOK),
-				attribute.StringSlice("rpc.request.metadata.x-request-id", []string{"request-123"}),
+				semconv.RPCStatusCodeKey.String(statusCodeOK),
+				attribute.StringSlice("rpc.request.header.x-request-id", []string{"request-123"}),
 			},
 		},
 		{
@@ -602,7 +729,7 @@ func TestInterceptors(t *testing.T) {
 			attrs: []attribute.KeyValue{
 				semconv.RPCSystemNameKey.String(connectProtocol),
 				semconv.RPCMethodKey.String(pingProcedure),
-				semconv.RPCResponseStatusCodeKey.String(statusCodeOK),
+				semconv.RPCStatusCodeKey.String(statusCodeOK),
 			},
 		},
 	}, spanRecorder.Ended())
@@ -808,7 +935,7 @@ func TestUnaryInterceptorNotModifiedError(t *testing.T) {
 	// A not-modified response is a successful RPC that carries the HTTP
 	// status as an extension attribute; it must not be reported as an error.
 	expectedCodeAttributes := []attribute.KeyValue{
-		semconv.RPCResponseStatusCodeKey.String(statusCodeOK),
+		semconv.RPCStatusCodeKey.String(statusCodeOK),
 		semconv.HTTPResponseStatusCodeKey.Int(304),
 	}
 	assert.Equal(t, expectedCodeAttributes, codeAttributes)
@@ -1056,7 +1183,7 @@ func TestServerRemoteErrorStatus(t *testing.T) {
 	require.Len(t, spanRecorder.Ended(), 1)
 	span := spanRecorder.Ended()[0]
 	assert.Equal(t, codes.Error, span.Status().Code)
-	assert.Contains(t, span.Attributes(), semconv.RPCResponseStatusCodeKey.String("INTERNAL"))
+	assert.Contains(t, span.Attributes(), semconv.RPCStatusCodeKey.String("INTERNAL"))
 }
 
 func TestStatusOfUncodedErrors(t *testing.T) {
@@ -1100,7 +1227,7 @@ func TestStreamingClientContextCancellationStatus(t *testing.T) {
 	require.Eventually(t, func() bool { return len(spanRecorder.Ended()) == 1 }, time.Second, time.Millisecond)
 	span := spanRecorder.Ended()[0]
 	assert.Equal(t, codes.Error, span.Status().Code)
-	assert.Contains(t, span.Attributes(), semconv.RPCResponseStatusCodeKey.String(canceledString))
+	assert.Contains(t, span.Attributes(), semconv.RPCStatusCodeKey.String(canceledString))
 	_ = stream.Close()
 }
 
@@ -1131,7 +1258,7 @@ func TestServerContextErrorStatus(t *testing.T) {
 			require.Len(t, spanRecorder.Ended(), 1)
 			span := spanRecorder.Ended()[0]
 			assert.Equal(t, test.wantSpanStatus, span.Status().Code)
-			assert.Contains(t, span.Attributes(), semconv.RPCResponseStatusCodeKey.String(test.wantStatus))
+			assert.Contains(t, span.Attributes(), semconv.RPCStatusCodeKey.String(test.wantStatus))
 		})
 	}
 }
@@ -1164,7 +1291,7 @@ func TestStreamingHandlerTracing(t *testing.T) {
 			attrs: []attribute.KeyValue{
 				semconv.RPCSystemNameKey.String(connectProtocol),
 				semconv.RPCMethodKey.String(pingStreamProcedure),
-				semconv.RPCResponseStatusCodeKey.String(statusCodeOK),
+				semconv.RPCStatusCodeKey.String(statusCodeOK),
 			},
 		},
 	}, spanRecorder.Ended())
@@ -1198,7 +1325,7 @@ func TestStreamingClientTracing(t *testing.T) {
 				semconv.RPCMethodKey.String(pingStreamProcedure),
 				semconv.ServerAddressKey.String(host),
 				semconv.ServerPortKey.Int(port),
-				semconv.RPCResponseStatusCodeKey.String(statusCodeOK),
+				semconv.RPCStatusCodeKey.String(statusCodeOK),
 			},
 		},
 	}, spanRecorder.Ended())
@@ -1304,18 +1431,18 @@ func TestClientStreamingEndsAtResponse(t *testing.T) {
 				cancel()
 				span := spanRecorder.Ended()[0]
 				assert.Contains(t, span.Attributes(),
-					attribute.StringSlice("rpc.response.metadata.x-sum", []string{"abc"}))
+					attribute.StringSlice("rpc.response.header.x-sum", []string{"abc"}))
 				if fail {
 					assert.Equal(t, connect.CodeDataLoss, connect.CodeOf(err))
 					assert.Equal(t, codes.Error, span.Status().Code)
 					assert.Contains(t, span.Attributes(),
-						semconv.RPCResponseStatusCodeKey.String("DATA_LOSS"))
+						semconv.RPCStatusCodeKey.String("DATA_LOSS"))
 					return
 				}
 				require.NoError(t, err)
 				assert.Equal(t, []byte("abc"), res.GetData())
 				assert.Equal(t, codes.Unset, span.Status().Code)
-				assert.Contains(t, span.Attributes(), semconv.RPCResponseStatusCodeKey.String(statusCodeOK))
+				assert.Contains(t, span.Attributes(), semconv.RPCStatusCodeKey.String(statusCodeOK))
 			})
 		}
 	}
@@ -1351,7 +1478,7 @@ func TestWithAttributeFilter(t *testing.T) {
 				semconv.RPCSystemNameKey.String(connectProtocol),
 				semconv.RPCMethodKey.String(pingStreamProcedure),
 				semconv.ServerAddressKey.String(host),
-				semconv.RPCResponseStatusCodeKey.String(statusCodeOK),
+				semconv.RPCStatusCodeKey.String(statusCodeOK),
 			},
 		},
 	}, spanRecorder.Ended())
@@ -1382,7 +1509,7 @@ func TestServerPeerAttributesOmittedByDefault(t *testing.T) {
 			attrs: []attribute.KeyValue{
 				semconv.RPCSystemNameKey.String(connectProtocol),
 				semconv.RPCMethodKey.String(pingStreamProcedure),
-				semconv.RPCResponseStatusCodeKey.String(statusCodeOK),
+				semconv.RPCStatusCodeKey.String(statusCodeOK),
 			},
 		},
 	}, spanRecorder.Ended())
@@ -1416,7 +1543,7 @@ func TestWithServerPeerAttributes(t *testing.T) {
 			attrs: []attribute.KeyValue{
 				semconv.RPCSystemNameKey.String(connectProtocol),
 				semconv.RPCMethodKey.String(pingStreamProcedure),
-				semconv.RPCResponseStatusCodeKey.String(statusCodeOK),
+				semconv.RPCStatusCodeKey.String(statusCodeOK),
 				semconv.NetworkPeerAddressKey.String(host),
 				semconv.NetworkPeerPortKey.Int(port),
 			},
@@ -1868,9 +1995,9 @@ func assertMetricAttributes(t *testing.T, metric metricdata.Metrics, noHeaderMet
 			if noHeaderMetadata {
 				// Verify that header metadata is NOT present in metrics
 				for _, attr := range attrs {
-					assert.NotContains(t, string(attr.Key), "rpc.request.metadata",
+					assert.NotContains(t, string(attr.Key), "rpc.request.header",
 						"Metric attributes should not contain request header metadata")
-					assert.NotContains(t, string(attr.Key), "rpc.response.metadata",
+					assert.NotContains(t, string(attr.Key), "rpc.response.header",
 						"Metric attributes should not contain response header metadata")
 				}
 			}

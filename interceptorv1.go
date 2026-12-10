@@ -27,7 +27,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -89,7 +89,7 @@ func (i *Interceptor) WrapUnary(next connectv1.UnaryFunc) connectv1.UnaryFunc {
 		traceOpts := make([]trace.SpanStartOption, 0, 4)
 		traceOpts = append(traceOpts,
 			trace.WithAttributes(state.spanAttributes()...),
-			trace.WithAttributes(headerAttributes(requestKey, request.Header(), side.config.requestHeaderKeys)...),
+			trace.WithAttributes(headerAttributes(semconv.RPCRequestHeader, request.Header(), side.config.requestHeaderKeys)...),
 		)
 		if !isClient {
 			spanKind = trace.SpanKindServer
@@ -120,12 +120,17 @@ func (i *Interceptor) WrapUnary(next connectv1.UnaryFunc) connectv1.UnaryFunc {
 		state.finish(status)
 		if err == nil {
 			if span.IsRecording() {
-				span.SetAttributes(headerAttributes(responseKey, response.Header(), side.config.responseHeaderKeys)...)
+				span.SetAttributes(headerAttributes(semconv.RPCResponseHeader, response.Header(), side.config.responseHeaderKeys)...)
+				span.SetAttributes(headerAttributes(semconv.RPCResponseTrailer, response.Trailer(), side.config.responseTrailerKeys)...)
 			}
 			if !isClient && side.config.propagateResponseHeader {
 				responseCarrier := propagation.HeaderCarrier(response.Header())
 				side.config.propagator.Inject(ctx, responseCarrier)
 			}
+		} else if connectErr := new(connectv1.Error); errors.As(err, &connectErr) && span.IsRecording() {
+			// A failed unary RPC carries its headers and trailers, merged, in Meta.
+			span.SetAttributes(headerAttributes(semconv.RPCResponseHeader, connectErr.Meta(), side.config.responseHeaderKeys)...)
+			span.SetAttributes(headerAttributes(semconv.RPCResponseTrailer, connectErr.Meta(), side.config.responseTrailerKeys)...)
 		}
 		if isClient {
 			span.SetStatus(clientSpanStatus(status))
@@ -173,7 +178,7 @@ func (i *Interceptor) WrapStreamingClient(next connectv1.StreamingClientFunc) co
 			if span.IsRecording() {
 				span.SetAttributes(
 					headerAttributes(
-						requestKey,
+						semconv.RPCRequestHeader,
 						conn.RequestHeader(),
 						side.config.requestHeaderKeys,
 					)...,
@@ -195,7 +200,8 @@ func (i *Interceptor) WrapStreamingClient(next connectv1.StreamingClientFunc) co
 			state.finish(status)
 			if span.IsRecording() {
 				span.SetAttributes(state.spanAttributes()...)
-				span.SetAttributes(headerAttributes(responseKey, conn.ResponseHeader(), side.config.responseHeaderKeys)...)
+				span.SetAttributes(headerAttributes(semconv.RPCResponseHeader, conn.ResponseHeader(), side.config.responseHeaderKeys)...)
+				span.SetAttributes(headerAttributes(semconv.RPCResponseTrailer, conn.ResponseTrailer(), side.config.responseTrailerKeys)...)
 			}
 			span.SetStatus(clientSpanStatus(status))
 			span.End()
@@ -247,7 +253,7 @@ func (i *Interceptor) WrapStreamingHandler(next connectv1.StreamingHandlerFunc) 
 		traceOpts = append(traceOpts,
 			trace.WithSpanKind(trace.SpanKindServer),
 			trace.WithAttributes(state.spanAttributes()...),
-			trace.WithAttributes(headerAttributes(requestKey, conn.RequestHeader(), side.config.requestHeaderKeys)...),
+			trace.WithAttributes(headerAttributes(semconv.RPCRequestHeader, conn.RequestHeader(), side.config.requestHeaderKeys)...),
 		)
 		if !trace.SpanContextFromContext(ctx).IsValid() {
 			ctx = side.config.propagator.Extract(ctx, carrier)
@@ -286,7 +292,8 @@ func (i *Interceptor) WrapStreamingHandler(next connectv1.StreamingHandlerFunc) 
 		state.finish(status)
 		if span.IsRecording() {
 			span.SetAttributes(state.spanAttributes()...)
-			span.SetAttributes(headerAttributes(responseKey, conn.ResponseHeader(), side.config.responseHeaderKeys)...)
+			span.SetAttributes(headerAttributes(semconv.RPCResponseHeader, conn.ResponseHeader(), side.config.responseHeaderKeys)...)
+			span.SetAttributes(headerAttributes(semconv.RPCResponseTrailer, conn.ResponseTrailer(), side.config.responseTrailerKeys)...)
 		}
 		span.SetStatus(serverSpanStatus(status))
 		duration := side.config.now().Sub(requestStartTime).Seconds()

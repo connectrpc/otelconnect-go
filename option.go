@@ -125,6 +125,7 @@ func WithTrustRemote() Option {
 }
 
 // WithTraceRequestHeader enables header attributes for the request header keys provided.
+// Each is recorded as rpc.request.header.<key>, with the key lowercased.
 // Attributes will be added as Trace attributes only.
 func WithTraceRequestHeader(keys ...string) Option {
 	return &traceRequestHeaderOption{
@@ -133,9 +134,23 @@ func WithTraceRequestHeader(keys ...string) Option {
 }
 
 // WithTraceResponseHeader enables header attributes for the response header keys provided.
+// Each is recorded as rpc.response.header.<key>, with the key lowercased.
 // Attributes will be added as Trace attributes only.
 func WithTraceResponseHeader(keys ...string) Option {
 	return &traceResponseHeaderOption{
+		keys: keys,
+	}
+}
+
+// WithTraceResponseTrailer enables trailer attributes for the response trailer keys provided.
+// Each is recorded as rpc.response.trailer.<key>, with the key lowercased.
+// Attributes will be added as Trace attributes only.
+//
+// connect-go v1 merges the headers and trailers of a failed unary RPC, so for
+// those RPCs the response header and trailer keys are both matched against
+// the merged set.
+func WithTraceResponseTrailer(keys ...string) Option {
+	return &traceResponseTrailerOption{
 		keys: keys,
 	}
 }
@@ -273,6 +288,16 @@ type traceResponseHeaderOption struct {
 func (o *traceResponseHeaderOption) apply(c *config) {
 	for _, key := range o.keys {
 		c.responseHeaderKeys = append(c.responseHeaderKeys, http.CanonicalHeaderKey(key))
+	}
+}
+
+type traceResponseTrailerOption struct {
+	keys []string
+}
+
+func (o *traceResponseTrailerOption) apply(c *config) {
+	for _, key := range o.keys {
+		c.responseTrailerKeys = append(c.responseTrailerKeys, http.CanonicalHeaderKey(key))
 	}
 }
 

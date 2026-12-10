@@ -23,7 +23,7 @@ import (
 	connectv1 "connectrpc.com/connect"
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 )
 
 const statusCodeOK = "OK" // success
@@ -83,20 +83,20 @@ func addAddressAttributes(attrs []attribute.KeyValue, address string, addressKey
 func addStatusAttributes(attrs []attribute.KeyValue, status rpcStatus) []attribute.KeyValue {
 	switch {
 	case status.err == nil:
-		return append(attrs, semconv.RPCResponseStatusCodeKey.String(statusCodeOK))
+		return append(attrs, semconv.RPCStatusCodeKey.String(statusCodeOK))
 	case status.notModified:
 		// A "not modified" error is special: it's code is technically "unknown" but
 		// it would be misleading to label it as an unknown error since it's not really
 		// an error, but rather a sentinel to trigger a "304 Not Modified" HTTP status.
 		return append(attrs,
-			semconv.RPCResponseStatusCodeKey.String(statusCodeOK),
+			semconv.RPCStatusCodeKey.String(statusCodeOK),
 			semconv.HTTPResponseStatusCodeKey.Int(http.StatusNotModified),
 		)
 	default:
 		// Mirror gRPC's canonical names, e.g. DEADLINE_EXCEEDED.
 		code := strings.ToUpper(status.code.String())
 		return append(attrs,
-			semconv.RPCResponseStatusCodeKey.String(code),
+			semconv.RPCStatusCodeKey.String(code),
 			semconv.ErrorTypeKey.String(code),
 		)
 	}
@@ -107,23 +107,17 @@ type headerValues interface {
 	Values(key string) []string
 }
 
-func headerAttributes(eventType string, metadata headerValues, allowedKeys []string) []attribute.KeyValue {
-	attributes := make([]attribute.KeyValue, 0, len(allowedKeys))
-	return addHeaderAttributes(attributes, eventType, metadata, allowedKeys)
-}
+// headerAttribute builds a header attribute, such as [semconv.RPCRequestHeader].
+type headerAttribute func(key string, values ...string) attribute.KeyValue
 
-func addHeaderAttributes(attributes []attribute.KeyValue, eventType string, metadata headerValues, allowedKeys []string) []attribute.KeyValue {
+func headerAttributes(newAttribute headerAttribute, metadata headerValues, allowedKeys []string) []attribute.KeyValue {
+	attributes := make([]attribute.KeyValue, 0, len(allowedKeys))
 	for _, allowedKey := range allowedKeys {
 		values := metadata.Values(allowedKey)
 		if len(values) == 0 {
 			continue
 		}
-		key := strings.ToLower(allowedKey)
-		if eventType == requestKey {
-			attributes = append(attributes, semconv.RPCRequestMetadata(key, values...))
-		} else {
-			attributes = append(attributes, semconv.RPCResponseMetadata(key, values...))
-		}
+		attributes = append(attributes, newAttribute(strings.ToLower(allowedKey), values...))
 	}
 	return attributes
 }

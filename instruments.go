@@ -18,46 +18,45 @@ import (
 	"fmt"
 
 	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/semconv/v1.43.0/rpcconv"
+	"go.opentelemetry.io/otel/semconv/v1.45.0/rpcconv"
 )
 
 const (
-	serverKey   = "server"
-	clientKey   = "client"
-	requestKey  = "request"
-	responseKey = "response"
+	serverKey = "server"
+	clientKey = "client"
 )
 
 type instruments struct {
 	duration metric.Float64Histogram
 }
 
-// createInstruments creates the metrics for the interceptor. The histogram
-// is not built with rpcconv's constructors: they append their own bucket
-// boundaries after the caller's options, so callers could never override them.
-func createInstruments(meter metric.Meter, side string, options []metric.Float64HistogramOption) (instruments, error) {
-	var name, unit, description string
+// grpcDurationBuckets are the duration buckets the gRPC semantic conventions
+// recommend in place of the general RPC buckets.
+var grpcDurationBuckets = []float64{ //nolint:gochecknoglobals
+	0, 0.00001, 0.00005, 0.0001, 0.0003, 0.0006, 0.0008,
+	0.001, 0.002, 0.003, 0.004, 0.005, 0.006, 0.008, 0.01,
+	0.013, 0.016, 0.02, 0.025, 0.03, 0.04, 0.05, 0.065,
+	0.08, 0.1, 0.13, 0.16, 0.2, 0.25, 0.3, 0.4, 0.5,
+	0.65, 0.8, 1, 2, 5, 10, 20, 50, 100,
+}
+
+// createInstruments creates the metrics for the interceptor. rpcconv applies
+// the general RPC buckets first, so the gRPC buckets and the caller's options
+// override them.
+func createInstruments(meter metric.Meter, side string, system RPCSystem, options []metric.Float64HistogramOption) (instruments, error) {
+	if system == GRPCSystem {
+		options = append([]metric.Float64HistogramOption{
+			metric.WithExplicitBucketBoundaries(grpcDurationBuckets...),
+		}, options...)
+	}
 	switch side {
 	case serverKey:
-		inst := rpcconv.ServerCallDuration{}
-		name, unit, description = inst.Name(), inst.Unit(), inst.Description()
+		inst, err := rpcconv.NewServerCallDuration(meter, options...)
+		return instruments{duration: inst.Inst()}, err
 	case clientKey:
-		inst := rpcconv.ClientCallDuration{}
-		name, unit, description = inst.Name(), inst.Unit(), inst.Description()
+		inst, err := rpcconv.NewClientCallDuration(meter, options...)
+		return instruments{duration: inst.Inst()}, err
 	default:
 		return instruments{}, fmt.Errorf("unknown interceptor side %q", side)
 	}
-	histogramOptions := make([]metric.Float64HistogramOption, 0, 3+len(options))
-	histogramOptions = append(histogramOptions,
-		metric.WithUnit(unit),
-		metric.WithDescription(description),
-		// Spec-recommended buckets; caller options follow and win.
-		metric.WithExplicitBucketBoundaries(0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10),
-	)
-	histogramOptions = append(histogramOptions, options...)
-	duration, err := meter.Float64Histogram(name, histogramOptions...)
-	if err != nil {
-		return instruments{}, err
-	}
-	return instruments{duration: duration}, nil
 }
