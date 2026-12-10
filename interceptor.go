@@ -31,7 +31,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -100,7 +100,7 @@ func newInterceptor(side string, options ...Option) (*interceptor, error) {
 	for _, opt := range options {
 		opt.apply(&cfg)
 	}
-	sideInstruments, err := createInstruments(cfg.meter, side, cfg.durationHistogramOptions)
+	sideInstruments, err := createInstruments(cfg.meter, side, cfg.rpcSystem, cfg.durationHistogramOptions)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create %s instruments: %w", side, err)
 	}
@@ -157,7 +157,7 @@ func (i *interceptor) serveServer(ctx context.Context, spec connect.Spec, stream
 	)
 	if len(i.config.requestHeaderKeys) > 0 {
 		traceOpts = append(traceOpts,
-			trace.WithAttributes(headerAttributes(requestKey, callInfo.RequestHeader(), i.config.requestHeaderKeys)...),
+			trace.WithAttributes(headerAttributes(semconv.RPCRequestHeader, callInfo.RequestHeader(), i.config.requestHeaderKeys)...),
 		)
 	}
 	if !trace.SpanContextFromContext(ctx).IsValid() {
@@ -188,7 +188,7 @@ func (i *interceptor) serveServer(ctx context.Context, spec connect.Spec, stream
 	status := handlerStatusOf(err)
 	call.span.SetStatus(serverSpanStatus(status))
 	// The span already has the RPC attributes.
-	call.record(ctx, attributes, len(attributes), status, callInfo.ResponseHeader())
+	call.record(ctx, attributes, len(attributes), status, callInfo)
 	return err
 }
 
@@ -312,11 +312,11 @@ func (c *clientCall) end() {
 	attributes = addAddressAttributes(attributes, c.callInfo.PeerAddr, semconv.ServerAddressKey, semconv.ServerPortKey)
 	attributes = c.config.filterAttribute.filter(c.spec, attributes...)
 	if c.span.IsRecording() {
-		c.span.SetAttributes(headerAttributes(requestKey, c.callInfo.RequestHeader(), c.config.requestHeaderKeys)...)
+		c.span.SetAttributes(headerAttributes(semconv.RPCRequestHeader, c.callInfo.RequestHeader(), c.config.requestHeaderKeys)...)
 	}
 	status := statusOf(err)
 	c.span.SetStatus(clientSpanStatus(status))
-	c.record(c.ctx, attributes, 0, status, c.callInfo.ResponseHeader())
+	c.record(c.ctx, attributes, 0, status, c.callInfo)
 	c.span.End()
 }
 
@@ -348,12 +348,13 @@ func (c *rpcCall) withLabeler(ctx context.Context) context.Context {
 // record records the outcome of the RPC on its span and duration metric.
 // The span already has the first spanFrom attributes. The attributes need
 // spare capacity for the status attributes. It does not end the span.
-func (c *rpcCall) record(ctx context.Context, attributes []attribute.KeyValue, spanFrom int, status rpcStatus, responseHeader headerValues) {
+func (c *rpcCall) record(ctx context.Context, attributes []attribute.KeyValue, spanFrom int, status rpcStatus, callInfo *connect.CallInfo) {
 	attributes = c.config.filterAttribute.filterFrom(c.spec, addStatusAttributes(attributes, status), len(attributes))
 	if c.span.IsRecording() {
 		// Set once, as the SDK grows the span's attributes on every call.
 		c.span.SetAttributes(attributes[spanFrom:]...)
-		c.span.SetAttributes(headerAttributes(responseKey, responseHeader, c.config.responseHeaderKeys)...)
+		c.span.SetAttributes(headerAttributes(semconv.RPCResponseHeader, callInfo.ResponseHeader(), c.config.responseHeaderKeys)...)
+		c.span.SetAttributes(headerAttributes(semconv.RPCResponseTrailer, callInfo.ResponseTrailer(), c.config.responseTrailerKeys)...)
 	}
 	// NewSet sorts attributes in place, so call it after SetAttributes.
 	attributes = c.labeler.appendAttributes(attributes)

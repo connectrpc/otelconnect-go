@@ -89,17 +89,24 @@ will create child spans for each request.
 ## Semantic conventions
 
 `otelconnect` follows the [OpenTelemetry RPC semantic conventions][otel-rpc-conventions]
-(semconv v1.43.0). Spans and metrics carry `rpc.system.name` (`connectrpc` or
-`grpc`), the fully-qualified `rpc.method`, `rpc.response.status_code` and, on
+(semconv v1.45.0). Spans and metrics carry `rpc.system.name` (`connectrpc` or
+`grpc`), the fully-qualified `rpc.method`, `rpc.status_code` and, on
 failure, `error.type`. Status codes are the uppercase Connect codes
 (`NOT_FOUND`, `DEADLINE_EXCEEDED`) for every RPC system, or `OK`. Client
 telemetry adds `server.address` and `server.port`; server spans can add
 `network.peer.address` and `network.peer.port` (see below).
 
-Each side records one metric, `rpc.{server,client}.call.duration`, in seconds.
+Each side records one metric, `rpc.{server,client}.call.duration`, in seconds,
+with the general RPC buckets, or the gRPC buckets when
+[`WithRPCSystem(GRPCSystem)`][WithRPCSystem] is set.
 [`WithDurationHistogramOptions`][WithDurationHistogramOptions] changes its
 buckets, and a [`Labeler`][Labeler] adds attributes to metrics from a handler
 or client.
+
+Headers and trailers are recorded on spans only for the keys you list, as
+`rpc.request.header.<key>`, `rpc.response.header.<key>` and
+`rpc.response.trailer.<key>`; see `WithTraceRequestHeader`,
+`WithTraceResponseHeader` and `WithTraceResponseTrailer`.
 
 ## Reducing tracing cardinality
 
@@ -153,6 +160,7 @@ Offered under the [Apache 2 license][license].
 [WithAttributeFilter]: https://pkg.go.dev/connectrpc.com/otelconnect#WithAttributeFilter
 [WithDurationHistogramOptions]: https://pkg.go.dev/connectrpc.com/otelconnect#WithDurationHistogramOptions
 [WithFilter]: https://pkg.go.dev/connectrpc.com/otelconnect#WithFilter
+[WithRPCSystem]: https://pkg.go.dev/connectrpc.com/otelconnect#WithRPCSystem
 [WithServerPeerAttributes]: https://pkg.go.dev/connectrpc.com/otelconnect#WithServerPeerAttributes
 [WithTrustRemote]: https://pkg.go.dev/connectrpc.com/otelconnect#WithTrustRemote
 [blog]: https://buf.build/blog/connect-a-better-grpc
