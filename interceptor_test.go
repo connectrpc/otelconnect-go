@@ -296,43 +296,27 @@ func TestDurationHistogramOptions(t *testing.T) {
 	assert.Equal(t, []float64{1, 2, 3}, histogram.DataPoints[0].Bounds)
 }
 
-func TestDurationHistogramDefaultBuckets(t *testing.T) {
-	t.Parallel()
-	metricReader, meterProvider := setupMetrics()
-	interceptor, err := NewClientInterceptor(WithMeterProvider(meterProvider))
-	require.NoError(t, err)
-	pingClient, _, _ := startServer(t, nil, []connect.ClientInterceptor{interceptor}, okayPingServer())
-	_, err = pingClient.Ping(context.Background(), requestOfSize(1, 0))
-	require.NoError(t, err)
-	metrics := &metricdata.ResourceMetrics{}
-	require.NoError(t, metricReader.Collect(context.Background(), metrics))
-	require.Len(t, metrics.ScopeMetrics, 1)
-	require.Len(t, metrics.ScopeMetrics[0].Metrics, 1)
-	histogram, ok := metrics.ScopeMetrics[0].Metrics[0].Data.(metricdata.Histogram[float64])
-	require.True(t, ok)
-	require.Len(t, histogram.DataPoints, 1)
-	assert.Equal(t, []float64{
-		0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05,
-		0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60,
-	}, histogram.DataPoints[0].Bounds)
-}
-
-func TestDurationHistogramGRPCBuckets(t *testing.T) {
+func TestDurationHistogramBuckets(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
 		name    string
 		options []Option
 		want    []float64
 	}{
-		{"default", nil, grpcDurationBuckets},
-		{"caller-wins", []Option{
+		{"default", nil, []float64{
+			0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05,
+			0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60,
+		}},
+		{"grpc", []Option{WithRPCSystem(GRPCSystem)}, grpcDurationBuckets},
+		{"grpc-caller-wins", []Option{
+			WithRPCSystem(GRPCSystem),
 			WithDurationHistogramOptions(metric.WithExplicitBucketBoundaries(1, 2, 3)),
 		}, []float64{1, 2, 3}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 			metricReader, meterProvider := setupMetrics()
-			options := append([]Option{WithMeterProvider(meterProvider), WithRPCSystem(GRPCSystem)}, testCase.options...)
+			options := append([]Option{WithMeterProvider(meterProvider)}, testCase.options...)
 			interceptor, err := NewClientInterceptor(options...)
 			require.NoError(t, err)
 			pingClient, _, _ := startServer(t, nil, []connect.ClientInterceptor{interceptor}, okayPingServer())

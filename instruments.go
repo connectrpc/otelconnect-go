@@ -49,22 +49,14 @@ func createInstruments(meter metric.Meter, side string, system RPCSystem, option
 			metric.WithExplicitBucketBoundaries(grpcDurationBuckets...),
 		}, options...)
 	}
-	var duration metric.Float64Histogram
 	switch side {
 	case serverKey:
 		inst, err := rpcconv.NewServerCallDuration(meter, options...)
-		if err != nil {
-			return instruments{}, err
-		}
-		duration = inst.Inst()
+		return instruments{duration: inst.Inst()}, err
 	case clientKey:
 		inst, err := rpcconv.NewClientCallDuration(meter, options...)
-		if err != nil {
-			return instruments{}, err
-		}
-		duration = inst.Inst()
+		return instruments{duration: inst.Inst()}, err
 	default:
 		return instruments{}, fmt.Errorf("unknown interceptor side %q", side)
 	}
-	return instruments{duration: duration}, nil
 }
