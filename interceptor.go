@@ -100,7 +100,7 @@ func newInterceptor(side string, options ...Option) (*interceptor, error) {
 	for _, opt := range options {
 		opt.apply(&cfg)
 	}
-	sideInstruments, err := createInstruments(cfg.meter, side, cfg.rpcSystem, cfg.durationHistogramOptions)
+	sideInstruments, err := createInstruments(cfg.meter, side, cfg.durationHistogramOptions)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create %s instruments: %w", side, err)
 	}

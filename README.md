@@ -97,8 +97,7 @@ telemetry adds `server.address` and `server.port`; server spans can add
 `network.peer.address` and `network.peer.port` (see below).
 
 Each side records one metric, `rpc.{server,client}.call.duration`, in seconds,
-with the general RPC buckets, or the gRPC buckets when
-[`WithRPCSystem(GRPCSystem)`][WithRPCSystem] is set.
+with the semconv buckets from 0.1 ms to 60 s.
 [`WithDurationHistogramOptions`][WithDurationHistogramOptions] changes its
 buckets, and a [`Labeler`][Labeler] adds attributes to metrics from a handler
 or client.
@@ -160,7 +159,6 @@ Offered under the [Apache 2 license][license].
 [WithAttributeFilter]: https://pkg.go.dev/connectrpc.com/otelconnect#WithAttributeFilter
 [WithDurationHistogramOptions]: https://pkg.go.dev/connectrpc.com/otelconnect#WithDurationHistogramOptions
 [WithFilter]: https://pkg.go.dev/connectrpc.com/otelconnect#WithFilter
-[WithRPCSystem]: https://pkg.go.dev/connectrpc.com/otelconnect#WithRPCSystem
 [WithServerPeerAttributes]: https://pkg.go.dev/connectrpc.com/otelconnect#WithServerPeerAttributes
 [WithTrustRemote]: https://pkg.go.dev/connectrpc.com/otelconnect#WithTrustRemote
 [blog]: https://buf.build/blog/connect-a-better-grpc
