@@ -18,46 +18,29 @@ import (
 	"fmt"
 
 	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/semconv/v1.43.0/rpcconv"
+	"go.opentelemetry.io/otel/semconv/v1.45.0/rpcconv"
 )
 
 const (
-	serverKey   = "server"
-	clientKey   = "client"
-	requestKey  = "request"
-	responseKey = "response"
+	serverKey = "server"
+	clientKey = "client"
 )
 
 type instruments struct {
 	duration metric.Float64Histogram
 }
 
-// createInstruments creates the metrics for the interceptor. The histogram
-// is not built with rpcconv's constructors: they append their own bucket
-// boundaries after the caller's options, so callers could never override them.
+// createInstruments creates the metrics for the interceptor. rpcconv applies
+// the semconv buckets first, so the caller's options override them.
 func createInstruments(meter metric.Meter, side string, options []metric.Float64HistogramOption) (instruments, error) {
-	var name, unit, description string
 	switch side {
 	case serverKey:
-		inst := rpcconv.ServerCallDuration{}
-		name, unit, description = inst.Name(), inst.Unit(), inst.Description()
+		inst, err := rpcconv.NewServerCallDuration(meter, options...)
+		return instruments{duration: inst.Inst()}, err
 	case clientKey:
-		inst := rpcconv.ClientCallDuration{}
-		name, unit, description = inst.Name(), inst.Unit(), inst.Description()
+		inst, err := rpcconv.NewClientCallDuration(meter, options...)
+		return instruments{duration: inst.Inst()}, err
 	default:
 		return instruments{}, fmt.Errorf("unknown interceptor side %q", side)
 	}
-	histogramOptions := make([]metric.Float64HistogramOption, 0, 3+len(options))
-	histogramOptions = append(histogramOptions,
-		metric.WithUnit(unit),
-		metric.WithDescription(description),
-		// Spec-recommended buckets; caller options follow and win.
-		metric.WithExplicitBucketBoundaries(0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10),
-	)
-	histogramOptions = append(histogramOptions, options...)
-	duration, err := meter.Float64Histogram(name, histogramOptions...)
-	if err != nil {
-		return instruments{}, err
-	}
-	return instruments{duration: duration}, nil
 }

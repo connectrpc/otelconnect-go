@@ -89,17 +89,23 @@ will create child spans for each request.
 ## Semantic conventions
 
 `otelconnect` follows the [OpenTelemetry RPC semantic conventions][otel-rpc-conventions]
-(semconv v1.43.0). Spans and metrics carry `rpc.system.name` (`connectrpc` or
-`grpc`), the fully-qualified `rpc.method`, `rpc.response.status_code` and, on
+(semconv v1.45.0). Spans and metrics carry `rpc.system.name` (`connectrpc` or
+`grpc`), the fully-qualified `rpc.method`, `rpc.status_code` and, on
 failure, `error.type`. Status codes are the uppercase Connect codes
 (`NOT_FOUND`, `DEADLINE_EXCEEDED`) for every RPC system, or `OK`. Client
 telemetry adds `server.address` and `server.port`; server spans can add
 `network.peer.address` and `network.peer.port` (see below).
 
-Each side records one metric, `rpc.{server,client}.call.duration`, in seconds.
+Each side records one metric, `rpc.{server,client}.call.duration`, in seconds,
+with the semconv buckets from 0.1 ms to 60 s.
 [`WithDurationHistogramOptions`][WithDurationHistogramOptions] changes its
 buckets, and a [`Labeler`][Labeler] adds attributes to metrics from a handler
 or client.
+
+Headers and trailers are recorded on spans only for the keys you list, as
+`rpc.request.header.<key>`, `rpc.response.header.<key>` and
+`rpc.response.trailer.<key>`; see `WithTraceRequestHeader`,
+`WithTraceResponseHeader` and `WithTraceResponseTrailer`.
 
 ## Reducing tracing cardinality
 

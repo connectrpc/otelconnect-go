@@ -44,6 +44,7 @@ type config struct {
 	trustRemote              bool
 	requestHeaderKeys        []string
 	responseHeaderKeys       []string
+	responseTrailerKeys      []string
 	propagateResponseHeader  bool
 	serverPeerAttributes     bool
 	rpcSystem                RPCSystem
